@@ -126,6 +126,7 @@ namespace MMPuL
 		public static bool AllowColorCommand = false;
 		public static bool AllowColorFortegreen = false;
 		public static string ChatWinText = "";
+		public static string LastChatWinText = ""; // kept after send so "Отправить победителей снова" still works
 		public static bool disabledChatWinText = false;
 		public static bool ShowVersionInName = false; // disabled by default — version tag above names
 		public static bool ShowLobbyModText = false; // disabled by default — lobby modified message
@@ -1069,10 +1070,18 @@ namespace MMPuL
 							GUILayout.Space(8);
 							disabledChatWinText = GUILayout.Toggle(disabledChatWinText, "Отключить отправку победителей в чат");
 							WaitAllPlayersForWinText = GUILayout.Toggle(WaitAllPlayersForWinText, "Победители только когда все из старого лобби зашли");
-							if (GUILayout.Button(CanSendChatNow() ? "<b>Отправить победителей снова</b>" : $"<b>Кд: {ChatCooldownLeft():F1}s</b>")
-								&& CanSendChatNow() && AmongUsClient.Instance.AmHost && !string.IsNullOrEmpty(ChatWinText))
+							string winResendLabel = !CanSendChatNow()
+								? $"<b>Кд: {ChatCooldownLeft():F1}s</b>"
+								: string.IsNullOrEmpty(LastChatWinText)
+									? "<b>Нет итогов для отправки</b>"
+									: "<b>Отправить победителей снова</b>";
+							if (GUILayout.Button(winResendLabel)
+								&& CanSendChatNow()
+								&& AmongUsClient.Instance != null
+								&& AmongUsClient.Instance.AmHost
+								&& !string.IsNullOrEmpty(LastChatWinText))
 							{
-								SendChatText(ChatWinText, false);
+								SendChatText(LastChatWinText, false);
 							}
 							break;
 
@@ -1704,6 +1713,9 @@ namespace MMPuL
 						if (teamwin) ChatWinText += $"Итоги Хитмана:\n\nПобедитель:\n{impP}\nПроигравшие:\n{crwP}"; }
 					break;
 			}
+			// Remember last winners text for manual resend button (ChatWinText is cleared after auto-send)
+			if (!string.IsNullOrEmpty(ChatWinText))
+				LastChatWinText = ChatWinText;
 		}
 		
 		public static string HueToHex(byte hue)
@@ -4028,7 +4040,7 @@ namespace MMPuL
 			}
 			__instance.TeamTitle.color = color;
 			__instance.BackgroundBar.material.SetColor("_Color", color);
-			__instance.ImpostorText.text = "github.com/conquerAmongUs/MMPuL";
+			__instance.ImpostorText.text = "github.com/IceCreamCatLol/Better-MMPuL";
 		}
 		
 		internal class CustomNetworkHelper

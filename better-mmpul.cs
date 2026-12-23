@@ -23,7 +23,7 @@ using Il2CppInterop.Runtime.Injection;
 
 namespace MMPuL
 {
-    [BepInPlugin("MMPuL", "MMPuL", "1.11.1")]
+    [BepInPlugin("MMPuL", "Better MMPuL", "1.11.1")]
     public class MultiModePlugin : BasePlugin
     {
 		/*
@@ -32,6 +32,7 @@ namespace MMPuL
 		ПОЭТОМУ ТУТ МОЖЕТ БЫТЬ ОЧЕНЬ МНОГО НЕАКТУАЛЬНЫХ КОММЕНТАРИЕВ
 		ТАК КАК МНЕ ЛЕНЬ ИХ УДАЛЯТЬ
 		
+		ps. данное сообщение было добавлено НЕ в форке
 		*/
 		public enum GM {
 			Classic,
@@ -55,6 +56,67 @@ namespace MMPuL
 		public static float mobilebuttonHeight;
 		public static float mobilebuttonSizeMulti;
 		public static float nextSendTime = 0f;
+		// Vanilla MAX_CHAT_SEND_RATE is 3.0 — use a small margin so float/server jitter does not kick you
+		public const float SendCooldown = 4f; // min seconds between chat sends
+		// Tracks ANY local chat send (manual + mod) via RpcSendChat postfix
+		private static float _lastChatSentAt = -999f;
+		private static bool _hasChatSent = false;
+		public static float SecondsSinceLastChat =>
+			_hasChatSent ? Mathf.Max(0f, Time.unscaledTime - _lastChatSentAt) : 999f;
+		public static void MarkChatSent()
+		{
+			_lastChatSentAt = Time.unscaledTime;
+			_hasChatSent = true;
+			// Arm gate immediately so a second F1 in the same frame cannot slip through
+			nextSendTime = Time.unscaledTime + SendCooldown;
+		}
+		public static bool CanSendChatNow()
+		{
+			// Strict: must be PAST the cooldown, not equal (avoids edge at exactly 3.0)
+			if (_hasChatSent && SecondsSinceLastChat < SendCooldown) return false;
+			if (Time.unscaledTime < nextSendTime) return false;
+			// Vanilla ChatController.timeSinceLastMessage (ticks up after any local send)
+			try
+			{
+				var hud = HudManager.Instance;
+				if (hud != null && hud.Chat != null)
+				{
+					var field = typeof(ChatController).GetField("timeSinceLastMessage",
+						System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic
+						| System.Reflection.BindingFlags.Public);
+					if (field != null)
+					{
+						float since = (float)field.GetValue(hud.Chat);
+						if (since < SendCooldown) return false;
+					}
+				}
+			}
+			catch { }
+			return true;
+		}
+		public static float ChatCooldownLeft()
+		{
+			float left = 0f;
+			if (_hasChatSent) left = Mathf.Max(left, SendCooldown - SecondsSinceLastChat);
+			left = Mathf.Max(left, nextSendTime - Time.unscaledTime);
+			try
+			{
+				var hud = HudManager.Instance;
+				if (hud != null && hud.Chat != null)
+				{
+					var field = typeof(ChatController).GetField("timeSinceLastMessage",
+						System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic
+						| System.Reflection.BindingFlags.Public);
+					if (field != null)
+					{
+						float since = (float)field.GetValue(hud.Chat);
+						left = Mathf.Max(left, SendCooldown - since);
+					}
+				}
+			}
+			catch { }
+			return Mathf.Max(0f, left);
+		}
 		public static IGameOptions SavedLobbyOptionsBackup = null;
 		public static bool NeedToResetLobby = false;
 		public static float ResetTimer = 0f;
@@ -65,6 +127,11 @@ namespace MMPuL
 		public static bool AllowColorFortegreen = false;
 		public static string ChatWinText = "";
 		public static bool disabledChatWinText = false;
+		public static bool ShowVersionInName = false; // disabled by default — version tag above names
+		public static bool ShowLobbyModText = false; // disabled by default — lobby modified message
+		public static bool WaitAllPlayersForWinText = false; // winners only when all previous lobby players joined
+		public static HashSet<string> PreviousLobbyPlayerNames = new HashSet<string>();
+		public static bool PendingWinTextSend = false;
 		public static string ImpsStr = "";
 		public static string CrewStr = "";
 		public static Dictionary<byte, int> KillCounts = new Dictionary<byte, int>();
@@ -85,7 +152,21 @@ namespace MMPuL
 		
 		public static bool hideDebug = false;
 		
-		public static string modifiedLobbyText = $"⚠⚠⚠ Лобби модифицированно модом MMPuL {mmpulver} by @hostmods (тг)";
+		public static string modifiedLobbyText = "⚠⚠⚠ Лобби модифицированно модом Better MMPuL ⚠⚠⚠";
+		
+		// Display names for "send all modes" feature
+		public static readonly string[] GameModeNames = {
+			"Стандартный",
+			"Мини-игры",
+			"Зомби",
+			"Горячая Картошка",
+			"Заморозки",
+			"Светофор",
+			"ФФА",
+			"Копы и Преступники",
+			"Забег На Скорость",
+			"Хитман"
+		};
 		public static string RulesTextClassic = "";
 		public static string RulesTextClassicHnS = "";
 		public static string RulesTextClassicSSParty = "";
@@ -267,6 +348,7 @@ namespace MMPuL
 		public static ConfigEntry<string> knopkaDlyaOtkritiyaMenuMMPuL;
 		public static ConfigEntry<string> knopkaDlyaOtpravkiPravil;
 		public static ConfigEntry<string> knopkaDlyaOtpravkiNastroek;
+		public static ConfigEntry<string> knopkaDlyaOtpravkiRezhimov;
 
         public override void Load()
         {
@@ -282,18 +364,23 @@ namespace MMPuL
 			obj.hideFlags = HideFlags.HideAndDontSave;
 			obj.AddComponent<Coroutines>();
 			
-			knopkaDlyaOtkritiyaMenuMMPuL = Config.Bind("MMPuL",
+			knopkaDlyaOtkritiyaMenuMMPuL = Config.Bind("BetterMMPuL",
                                 "MenuKey",
                                 "F3",
-                                "Кнопка для открытися меню MMPuL. Список всех доступных кнопок: https://docs.unity3d.com/Packages/com.unity.tiny@0.16/api/Unity.Tiny.Input.KeyCode.html");
-			knopkaDlyaOtpravkiPravil = Config.Bind("MMPuL",
+                                "Кнопка для открытия меню Better MMPuL.");
+			knopkaDlyaOtpravkiPravil = Config.Bind("BetterMMPuL",
                                 "RulesKey",
                                 "F1",
-                                "Кнопка для отправки правил выбранного режима в чат. Список всех доступных кнопок: https://docs.unity3d.com/Packages/com.unity.tiny@0.16/api/Unity.Tiny.Input.KeyCode.html");
-			knopkaDlyaOtpravkiNastroek = Config.Bind("MMPuL",
+                                "Кнопка для отправки правил выбранного режима в чат.");
+			knopkaDlyaOtpravkiNastroek = Config.Bind("BetterMMPuL",
                                 "SettingsKey",
                                 "F2",
-                                "Кнопка для отправки настроек выбранного режима в чат. Список всех доступных кнопок: https://docs.unity3d.com/Packages/com.unity.tiny@0.16/api/Unity.Tiny.Input.KeyCode.html");
+                                "Кнопка для отправки настроек выбранного режима в чат.");
+			knopkaDlyaOtpravkiRezhimov = Config.Bind("BetterMMPuL",
+                                "ModesListKey",
+                                "F4",
+                                "Кнопка для отправки списка всех режимов в чат. Пусто = без бинда.");
+
 
         }
 			
@@ -306,6 +393,9 @@ namespace MMPuL
 			ChanceofDeath = MMPuLConfig.GetInt("ChanceofDeath", 0);
 			mmpulverHue = (byte)MMPuLConfig.GetInt("mmpulverHue", 100); mmpulverHueLast = mmpulverHue;
 			disabledChatWinText = MMPuLConfig.GetBool("disabledChatWinText", false);
+			ShowVersionInName = MMPuLConfig.GetBool("ShowVersionInName", false);
+			ShowLobbyModText = MMPuLConfig.GetBool("ShowLobbyModText", false);
+			WaitAllPlayersForWinText = MMPuLConfig.GetBool("WaitAllPlayersForWinText", false);
 			AllowColorCommand = MMPuLConfig.GetBool("AllowColorCommand", false);
 			AllowColorFortegreen = MMPuLConfig.GetBool("AllowColorFortegreen", false);
 			unlockmmpulverHue = MMPuLConfig.GetBool("unlockmmpulverHue", false); if (mmpulverHue % 10 != 0 && mmpulverHue != 255) unlockmmpulverHue = true;
@@ -379,19 +469,25 @@ namespace MMPuL
 			
 			hitmanMatchDuration = MMPuLConfig.GetFloat("hitmanMatchDuration", 120f);
 			
-			RulesTextClassic = MMPuLConfig.GetString("RulesTextClassic", "Правила режима Классический:\n\nЧлены Экипажа должны вычислить и выкинуть с корабля всех Предателей путём голосования либо выполнить все задания. Предатели должны убить или выкинуть весь экипаж путём голосования. Предатели так же могут устроить саботаж и если Члены Экипажа не успеют вовремя починить то предталеи так же победят.");
+			RulesTextClassic = MMPuLConfig.GetString("RulesTextClassic", "Обычная игра без модов.");
+			// Force simple classic rules (override old saved long text)
+			if (string.IsNullOrEmpty(RulesTextClassic) || RulesTextClassic.StartsWith("Правила режима Классический"))
+				RulesTextClassic = "Обычная игра без модов.";
 			RulesTextClassicHnS = MMPuLConfig.GetString("RulesTextClassicHnS", "Правила режима Прятки:\n\nМирные прячутца а предатели ищют.");
 			RulesTextClassicChaos = MMPuLConfig.GetString("RulesTextClassicChaos", "Правила под-режима Хаос:\n\nГлавные задачи Мирных и предателей такие же как и в классике, но каждые несколько секунд случайному живому игроку будет выдаваться случайная скорость/зрение/кд убийства.");
 			RulesTextClassicSSParty = MMPuLConfig.GetString("RulesTextClassicSSParty", "Правила под-режима Морф Вечеринка:\n\nГлавные задачи Мирных и предателей такие же как и в классике, но у всех игроков одинаковый облик, а если включен 'Свап' то все игроки меняются друг с другом обликами.");
 			RulesTextMiniGameClone = MMPuLConfig.GetString("RulesTextMiniGameClone", "Правила мини-игры Клон:\n\nЧлены Экипажа должны выполнить все свои задания и оставаться в живых. Предатели должны убить весь экипаж, предатель должен морфнуться в того игрока которого хочет убить, если предатель морфнулся в Игрока №1 а убил Игрока №2 то это будет считаться нарушением правил.");
 			RulesTextMiniGameSchool = MMPuLConfig.GetString("RulesTextMiniGameSchool", "Правила мини-игра Школа:\n\nЧлены Экипажа должны выполнить все свои задания и оставаться в живых. Предатели должны убить весь экипаж, предатель должен убивать только в коридорах.");
-			RulesTextZombie = MMPuLConfig.GetString("RulesTextZombie", "Правила режима Зомби:\n\nЦель Мирных (Голубых) выжить определенное количество секунд, цель Зобми (Зелёных) заразить всех Мирных. В начале игры Нулевой пациент (Предатель) заражается сразу/спустя 20 секунд, после этого он может заражать других игроков проходя рядом с ними. Заражённые игроки также могут заражать остальных.");
+			RulesTextZombie = MMPuLConfig.GetString("RulesTextZombie", "Правила режима Зомби:\n\nЦель Мирных (Голубых) выжить определенное количество секунд, цель Зомби (Зелёных) заразить всех Мирных. В начале игры Нулевой пациент (Предатель) заражается сразу/спустя 20 секунд, после этого он может заражать других игроков проходя рядом с ними. Заражённые игроки также могут заражать остальных.");
+			if (RulesTextZombie != null) RulesTextZombie = RulesTextZombie.Replace("Зобми", "Зомби");
 			RulesTextHotPotato = MMPuLConfig.GetString("RulesTextHotPotato", "Правила режима Горячая Картошка:\n\nЦель Мирных (Голубых) выжить последним. В начале игры случайному игроку выдаётся картошка (Оранжевый). Игроки могут передавать картошку пройдя рядом, за 3 секунды до взрыва картошка становится чёрной, когда игрок взрывается и отправляется в призраки случайному человеку выдаётся картошка до тех пор пока не останется один игрок.");
 			RulesTextFreezeTag = MMPuLConfig.GetString("RulesTextFreezeTag", "Правила режима Заморозки:\n\nЦель Мирных (Лаймовых/Голубых) выжить определенное количество секунд, цель Таггеров (Красных) заморозить всех Мирных. Мирные могут размараживать замороженных игроков, чтобы разморозить или заморозить игрока нужно просто пройти рядом с ним, замороженные игроки не могут двигаться а так же если быть замороженным слишком долго то вы умрёте.");
 			RulesTextTraffic = MMPuLConfig.GetString("RulesTextTraffic", "Правила режима Светофор:\n\nЦель выполнить/выполнить-первым все задания. Когда ваш цвет лаймовый или жёлтый вы можете двигаться. Когда ваш цвет красный вам запрещено двигаться иначе вы умрёте. После выполнения всех заданий вы станете голубым.");
 			RulesTextFFA = MMPuLConfig.GetString("RulesTextFFA", "Правила режима Все Против Всех:\n\nНикаких правил тупо мочим друг друга, все игроки являются предателями, последний(яя) выживший(ая) игрок/команда побеждает.");
 			RulesTextCNR = MMPuLConfig.GetString("RulesTextCNR", "Правила режима Копы И Преступники:\n\nЦель Мирных (Черных/Желтых) выжить определенное количество секунд, цель Копов (Синих) поймать всех преступников. Чтобы поймать/освободить преступника нужно просто пройти рядом. Когда вас поймают вы тпхнитесь на случайный люк, станете желтым и не сможете двигаться до тех пор пока вас не освободят.");
-			RulesTextRoomRush = MMPuLConfig.GetString("RulesTextRoomRush", "Правила режима Забег На Скорость:\n\nЦель добраться до нужной комнаты как можно быстрее, если вы прибежите последним или не успеете то вы умрёте. Чтобы понять где нужная комната просто посмотрите где находится ваше единственное задание.");
+			RulesTextRoomRush = MMPuLConfig.GetString("RulesTextRoomRush", "Правила режима Забег На Скорость:\n\nЦель добраться до нужной комнаты как можно быстрее, если вы прибежите последним или не успеете то вы умрёте. Чтобы понять где нужная комната просто посмотрите где находится ваше единственное задание.\n\nВЫПОЛНЯТЬ ЗАДАНИЯ НЕ НУЖНО!!! ЗАДАНИЯ ПОКАЗЫВАЮТСЯ ПРОСТО ЧТОБ БЫЛО ПОНЯТНО В КАКУЮ КОМНАТУ НАДО ИДТИ!!!");
+			if (RulesTextRoomRush != null && !RulesTextRoomRush.Contains("ВЫПОЛНЯТЬ ЗАДАНИЯ НЕ НУЖНО"))
+				RulesTextRoomRush += "\n\nВЫПОЛНЯТЬ ЗАДАНИЯ НЕ НУЖНО!!! ЗАДАНИЯ ПОКАЗЫВАЮТСЯ ПРОСТО ЧТОБ БЫЛО ПОНЯТНО В КАКУЮ КОМНАТУ НАДО ИДТИ!!!";
 			RulesTextHitman = MMPuLConfig.GetString("RulesTextHitman", "Правила режима Хитман:\n\nУ каждого игрока есть цель (на вашем экране она красная). Убейте свою цель, чтобы получить её цель. Если убьёте не того — вы умрёте. Побеждает последний выживший, а если время вышло — все выжившие.");
 		}
 		
@@ -404,6 +500,9 @@ namespace MMPuL
 			MMPuLConfig.SetInt("ChanceofDeath", ChanceofDeath);
 			MMPuLConfig.SetInt("mmpulverHue", mmpulverHue);
 			MMPuLConfig.SetBool("disabledChatWinText", disabledChatWinText);
+			MMPuLConfig.SetBool("ShowVersionInName", ShowVersionInName);
+			MMPuLConfig.SetBool("ShowLobbyModText", ShowLobbyModText);
+			MMPuLConfig.SetBool("WaitAllPlayersForWinText", WaitAllPlayersForWinText);
 			MMPuLConfig.SetBool("AllowColorCommand", AllowColorCommand);
 			MMPuLConfig.SetBool("AllowColorFortegreen", AllowColorFortegreen);
 			MMPuLConfig.SetBool("unlockmmpulverHue", unlockmmpulverHue);
@@ -505,7 +604,8 @@ namespace MMPuL
 			private Vector2 scrollPos;
 			private Vector2 scrollPos2;
 			private bool InSettings = false;
-			private const float SendCooldown = 10f;
+			// -1 = not waiting; 0 menu, 1 rules, 2 settings, 3 modes list
+			private int waitingForBind = -1;
 			private byte menuHue = 0;
 			private bool moveMobileButton = false;
 			private bool isDraggingMobileButton = false;
@@ -572,7 +672,7 @@ namespace MMPuL
 					else
 					{
 						if (moveMobileButton) GUI.Button(buttonRect, $"<size={(int)(9 * mobilebuttonSizeMulti)}px>ПЕРЕМЕЩЕНИЕ</size>"); 
-						else if (GUI.Button(buttonRect, $"<size={(int)(10 * mobilebuttonSizeMulti)}px>MMPuL меню</size>")) ShowMenu = !ShowMenu;
+						else if (GUI.Button(buttonRect, $"<size={(int)(10 * mobilebuttonSizeMulti)}px>Better MMPuL</size>")) ShowMenu = !ShowMenu;
 					}
 				}
                 if (!ShowMenu) return;
@@ -581,11 +681,12 @@ namespace MMPuL
 				else color = new Color(1f, 1f, 1f);
 				color.a = alpha;
 				GUI.backgroundColor = color;
-                _windowRect = GUI.Window(676767, _windowRect, (GUI.WindowFunction)DrawWindow, $"MMPuL {mmpulver} by @hostmods");
+                _windowRect = GUI.Window(676767, _windowRect, (GUI.WindowFunction)DrawWindow, $"Better MMPuL {mmpulver}");
             }
 			
 			private void DrawWindow(int id)
 			{
+				CaptureBindKeyIfNeeded();
 				if (!menuRemoveBox) GUILayout.BeginVertical(GUI.skin.box);
 				else GUILayout.BeginVertical();
 				GUILayout.BeginHorizontal();
@@ -631,6 +732,7 @@ namespace MMPuL
 					if (GUILayout.Button("<size=10px>Окно</size>")) {SettingTab = 1;}
 					if (GUILayout.Button("<size=10px>Игра</size>")) {SettingTab = 2;}
 					if (GUILayout.Button("<size=10px>Прочее</size>")) {SettingTab = 3;}
+					if (GUILayout.Button("<size=10px>Бинды</size>")) {SettingTab = 4;}
 				}
 				GUILayout.EndScrollView();
 				GUILayout.EndVertical();
@@ -646,7 +748,8 @@ namespace MMPuL
 					{
 						case 1:
 							GUILayout.Label("<b>Стандартный Режим</b>");
-							GUILayout.Space(10);
+							DrawModeRulesPreview();
+							GUILayout.Space(6);
 							MoreImpsMode = GUILayout.Toggle(MoreImpsMode, "Кастомное количество предателей");
 							if (MoreImpsMode)
 							{
@@ -693,7 +796,8 @@ namespace MMPuL
 
 						case 2:
 							GUILayout.Label("<b>Мини-игры</b>");
-							GUILayout.Space(10);
+							DrawModeRulesPreview();
+							GUILayout.Space(6);
 							SameTasks = GUILayout.Toggle(SameTasks, "У всех одинаковые задания");
 							MiniGameClone = GUILayout.Toggle(MiniGameClone, "Мини-игра \"Клон\"");
 							if (MiniGameClone)
@@ -717,7 +821,8 @@ namespace MMPuL
 
 						case 3:
 							GUILayout.Label("<b>Зомби Режим</b>");
-							GUILayout.Space(10);
+							DrawModeRulesPreview();
+							GUILayout.Space(6);
 							ZombieSpawnImmediately = GUILayout.Toggle(ZombieSpawnImmediately, "Зомби спавнится сразу");
 							GUILayout.Label($"Дистанция заражения: {InfectionDistance:F1}m");
 							InfectionDistance = GUILayout.HorizontalSlider(InfectionDistance, 0.5f, 1.5f);
@@ -736,7 +841,8 @@ namespace MMPuL
 							
 						case 4:
 							GUILayout.Label("<b>Горячая картошка</b>");
-							GUILayout.Space(10);
+							DrawModeRulesPreview();
+							GUILayout.Space(6);
 							
 							GUILayout.Label($"Дистанция передачи: {PotatoTransferDistance:F1}m");
 							PotatoTransferDistance = GUILayout.HorizontalSlider(PotatoTransferDistance, 0.5f, 1.5f);
@@ -756,7 +862,8 @@ namespace MMPuL
 							
 						case 5:
 							GUILayout.Label("<b>Заморозки</b>");
-							GUILayout.Space(10);
+							DrawModeRulesPreview();
+							GUILayout.Space(6);
 							
 							/* bool isHideNSeek = false;
 							if (GameManager.Instance != null && GameManager.Instance.LogicOptions != null && GameManager.Instance.LogicOptions.currentGameOptions != null)
@@ -796,7 +903,8 @@ namespace MMPuL
 							
 						case 6:
 							GUILayout.Label("<b>Светофор</b>");
-							GUILayout.Space(10);
+							DrawModeRulesPreview();
+							GUILayout.Space(6);
 							// 1. Время зеленого света (Шаг: 1)
 							_trafficOnlyOne = GUILayout.Toggle(_trafficOnlyOne, "Побеждает первый выполнивший задания");
 							SameTasks = GUILayout.Toggle(SameTasks, "У всех одинаковые задания");
@@ -819,7 +927,8 @@ namespace MMPuL
 							
 						case 7:
 							GUILayout.Label("<b>Все Против Всех</b>");
-							GUILayout.Space(10);
+							DrawModeRulesPreview();
+							GUILayout.Space(6);
 							teamFFA = GUILayout.Toggle(teamFFA, "Командный ФФА");
 							if (teamFFA)
 							{
@@ -836,7 +945,8 @@ namespace MMPuL
 							
 						case 8:
 							GUILayout.Label("<b>Копы И Приступники</b>");
-							GUILayout.Space(10);
+							DrawModeRulesPreview();
+							GUILayout.Space(6);
 							/* bool isHideNSeek2 = false;
 							if (GameManager.Instance != null && GameManager.Instance.LogicOptions != null && GameManager.Instance.LogicOptions.currentGameOptions != null)
 							{
@@ -864,14 +974,16 @@ namespace MMPuL
 						
 						case 9:
 							GUILayout.Label("<b>Забег На Скорость</b>");
-							GUILayout.Space(10);
+							DrawModeRulesPreview();
+							GUILayout.Space(6);
 							GUILayout.Label($"Время на то чтобы добежать до комнаты: {RoomRushTimer}s");
 							RoomRushTimer = Mathf.RoundToInt(GUILayout.HorizontalSlider(RoomRushTimer, 10f, 45f));
 							break;
 						
 						case 10:
 							GUILayout.Label("<b>Хитман</b>");
-							GUILayout.Space(10);
+							DrawModeRulesPreview();
+							GUILayout.Space(6);
 							GUILayout.Label($"Длительность матча: {hitmanMatchDuration}s");
 							hitmanMatchDuration = Mathf.Round(GUILayout.HorizontalSlider(hitmanMatchDuration, 60f, 300f) / 10f) * 10f;
 							break;
@@ -889,8 +1001,8 @@ namespace MMPuL
 							GUILayout.Space(10);
 							GUILayout.Label("Прозрачность окна: " + alpha);
 							alpha = GUILayout.HorizontalSlider(alpha, 0f, 1f);
-							menuRgb = GUILayout.Toggle(menuRgb, "RGB Подсветка (+67 фпс)");
-							menuRemoveBox = GUILayout.Toggle(menuRemoveBox, "Убрать квадартки вот эти зади");
+							menuRgb = GUILayout.Toggle(menuRgb, "RGB Подсветка");
+							menuRemoveBox = GUILayout.Toggle(menuRemoveBox, "Убрать квадратики");
 							GUILayout.Space(10);
 							if (Application.isMobilePlatform)
 							{
@@ -954,11 +1066,21 @@ namespace MMPuL
 									prefabs[0] = prefabs[3];
 									prefabs[3] = temp; }
 							}
+							GUILayout.Space(8);
+							disabledChatWinText = GUILayout.Toggle(disabledChatWinText, "Отключить отправку победителей в чат");
+							WaitAllPlayersForWinText = GUILayout.Toggle(WaitAllPlayersForWinText, "Победители только когда все из старого лобби зашли");
+							if (GUILayout.Button(CanSendChatNow() ? "<b>Отправить победителей снова</b>" : $"<b>Кд: {ChatCooldownLeft():F1}s</b>")
+								&& CanSendChatNow() && AmongUsClient.Instance.AmHost && !string.IsNullOrEmpty(ChatWinText))
+							{
+								SendChatText(ChatWinText, false);
+							}
 							break;
 
 						case 3:
 							GUILayout.Label("<b>Настройки прочее</b>");
 							GUILayout.Space(10);
+							ShowVersionInName = GUILayout.Toggle(ShowVersionInName, "Показывать другим что ты пользуешься модом");
+							GUILayout.Space(8);
 							GUILayout.Label("Дебаг инфо");
 							hideDebug = GUILayout.Toggle(hideDebug, "Скрыть дебаг инфо");
 							if (!hideDebug) {
@@ -986,26 +1108,60 @@ namespace MMPuL
 								SaveGameSettings();
 							}
 							var host = AmongUsClient.Instance.GetHost();
-							if (GUILayout.Button(nextSendTime < Time.time ? "<b>Отправить в чат правила выбранного режима</b>" : $"<b>{nextSendTime - Time.time:F1}</b>") && Time.time >= nextSendTime && host != null && playerVersions.ContainsKey(host.Character?.PlayerId ?? byte.MaxValue))
+							if (GUILayout.Button(CanSendChatNow() ? "<b>Отправить в чат правила выбранного режима</b>" : $"<b>Кд: {ChatCooldownLeft():F1}s</b>") && CanSendChatNow() && host != null && playerVersions.ContainsKey(host.Character?.PlayerId ?? byte.MaxValue))
 							{
-								nextSendTime = Time.time + SendCooldown;
 								SendGMRules();
 							}
-							if (GUILayout.Button(nextSendTime < Time.time ? "<b>Отправить в чат настры выбранного режима</b>" : $"<b>{nextSendTime - Time.time:F1}</b>") && Time.time >= nextSendTime && AmongUsClient.Instance.AmHost)
+							if (GUILayout.Button(CanSendChatNow() ? "<b>Отправить в чат настры выбранного режима</b>" : $"<b>Кд: {ChatCooldownLeft():F1}s</b>") && CanSendChatNow() && AmongUsClient.Instance.AmHost)
 							{
-								nextSendTime = Time.time + SendCooldown;
 								SendGMSettings();
 							}
-							disabledChatWinText = GUILayout.Toggle(disabledChatWinText, "Отключить отправку победителей в чат");
-							GUILayout.Space(10);
+							ShowLobbyModText = GUILayout.Toggle(ShowLobbyModText, "Добавлять сообщение «лобби модифицировано»");
+														GUILayout.Space(10);
 							GUILayout.Label("Отображение вашей версии мода для других");
 							GUILayout.Space(5);
-							if (mmpulverHue == mmpulverHueLast) GUILayout.Label($"Выбранный цвет: <color=#{HueToHex(mmpulverHue)}>MMPuL {mmpulver}</color>");
-							else GUILayout.Label($"Выбранный цвет: <color=#{HueToHex(mmpulverHue)}>MMPuL {mmpulver}</color>*");
+							if (mmpulverHue == mmpulverHueLast) GUILayout.Label($"Выбранный цвет: <color=#{HueToHex(mmpulverHue)}>Better MMPuL {mmpulver}</color>");
+							else GUILayout.Label($"Выбранный цвет: <color=#{HueToHex(mmpulverHue)}>Better MMPuL {mmpulver}</color>*");
 							if (unlockmmpulverHue) mmpulverHue = (byte)Mathf.Round(GUILayout.HorizontalSlider(mmpulverHue, 0f, 255f));
 							else mmpulverHue = (byte)Math.Min(Mathf.Round(GUILayout.HorizontalSlider(mmpulverHue, 0f, 255f) / 10f) * 10f, 255f);
 							if (!AmongUsClient.Instance.IsInGame) mmpulverHueLast = mmpulverHue;
 							unlockmmpulverHue = GUILayout.Toggle(unlockmmpulverHue, "Тонкая настройка цвета");
+							GUILayout.Space(10);
+							if (GUILayout.Button(CanSendChatNow() ? "<b>Отправить список всех режимов</b>" : $"<b>Кд: {ChatCooldownLeft():F1}s</b>")
+								&& CanSendChatNow())
+							{
+								SendAllGameModes();
+							}
+							break;
+
+						case 4:
+							GUILayout.Label("<b>Бинды</b>");
+							GUILayout.Space(6);
+							if (waitingForBind >= 0)
+								GUILayout.Label("<b><color=#FFD700>Нажмите любую клавишу...</color></b>");
+							else
+								GUILayout.Label("<size=10px>Нажмите кнопку, затем клавишу.</size>");
+							GUILayout.Space(6);
+							DrawBindButton("Меню", knopkaDlyaOtkritiyaMenuMMPuL, 0);
+							DrawBindButton("Правила режима", knopkaDlyaOtpravkiPravil, 1);
+							DrawBindButton("Настройки режима", knopkaDlyaOtpravkiNastroek, 2);
+							DrawBindButton("Список режимов", knopkaDlyaOtpravkiRezhimov, 3);
+							GUILayout.Space(6);
+							if (GUILayout.Button("Сбросить бинды (F3/F1/F2/F4)"))
+							{
+								if (knopkaDlyaOtkritiyaMenuMMPuL != null) knopkaDlyaOtkritiyaMenuMMPuL.Value = "F3";
+								if (knopkaDlyaOtpravkiPravil != null) knopkaDlyaOtpravkiPravil.Value = "F1";
+								if (knopkaDlyaOtpravkiNastroek != null) knopkaDlyaOtpravkiNastroek.Value = "F2";
+								if (knopkaDlyaOtpravkiRezhimov != null) knopkaDlyaOtpravkiRezhimov.Value = "F4";
+								waitingForBind = -1;
+							}
+							if (knopkaDlyaOtpravkiRezhimov != null && GUILayout.Button("Очистить бинд списка режимов"))
+							{
+								knopkaDlyaOtpravkiRezhimov.Value = "";
+								waitingForBind = -1;
+							}
+							GUILayout.Space(4);
+							GUILayout.Label("<size=10px>Кд отправки в чат: 4с</size>");
 							break;
 
 						default:
@@ -1022,6 +1178,48 @@ namespace MMPuL
 				GUI.DragWindow();
 			}
 			
+			private void DrawBindButton(string label, ConfigEntry<string> entry, int bindId)
+			{
+				string val = (entry != null && entry.Value != null) ? entry.Value : "";
+				if (string.IsNullOrEmpty(val)) val = "(нет)";
+				string btn = waitingForBind == bindId ? $"{label}: ???" : $"{label}: {val}";
+				if (GUILayout.Button(btn, GUILayout.Height(24)))
+					waitingForBind = bindId;
+			}
+
+			private void CaptureBindKeyIfNeeded()
+			{
+				if (waitingForBind < 0) return;
+				if (!Event.current.isKey || Event.current.type != EventType.KeyDown) return;
+				KeyCode kc = Event.current.keyCode;
+				if (kc == KeyCode.None) return;
+				// Escape cancels
+				if (kc == KeyCode.Escape)
+				{
+					waitingForBind = -1;
+					Event.current.Use();
+					return;
+				}
+				string name = kc.ToString();
+				switch (waitingForBind)
+				{
+					case 0: if (knopkaDlyaOtkritiyaMenuMMPuL != null) knopkaDlyaOtkritiyaMenuMMPuL.Value = name; break;
+					case 1: if (knopkaDlyaOtpravkiPravil != null) knopkaDlyaOtpravkiPravil.Value = name; break;
+					case 2: if (knopkaDlyaOtpravkiNastroek != null) knopkaDlyaOtpravkiNastroek.Value = name; break;
+					case 3: if (knopkaDlyaOtpravkiRezhimov != null) knopkaDlyaOtpravkiRezhimov.Value = name; break;
+				}
+				waitingForBind = -1;
+				Event.current.Use();
+			}
+
+
+			private void DrawModeRulesPreview()
+			{
+				string rules = GetRulesTextForCurrentMode();
+				if (string.IsNullOrEmpty(rules)) return;
+				GUILayout.Label("<size=11px><i>" + rules + "</i></size>");
+			}
+
 			Texture2D MakeTex(int width, int height, Color col)
 			{
 				Color[] pix = new Color[width * height];
@@ -1249,6 +1447,39 @@ namespace MMPuL
 					break;
 			}
 		}
+
+		public static string GetRulesTextForCurrentMode()
+		{
+			switch (GameModeTab)
+			{
+				case 1:
+					if (ChaosMode) return RulesTextClassicChaos ?? "";
+					if (SSPartyMode) return RulesTextClassicSSParty ?? "";
+					try
+					{
+						if (GameManager.Instance != null && GameManager.Instance.LogicOptions != null
+							&& (GameManager.Instance.LogicOptions.currentGameOptions.GameMode == GameModes.HideNSeek
+								|| GameManager.Instance.LogicOptions.currentGameOptions.GameMode == GameModes.SeekFools))
+							return RulesTextClassicHnS ?? "";
+					}
+					catch { }
+					return RulesTextClassic ?? "";
+				case 2:
+					if (MiniGameClone) return RulesTextMiniGameClone ?? "";
+					if (MiniGameSchool) return RulesTextMiniGameSchool ?? "";
+					return "Выберите мини-игру (Клон / Школа).";
+				case 3: return RulesTextZombie ?? "";
+				case 4: return RulesTextHotPotato ?? "";
+				case 5: return RulesTextFreezeTag ?? "";
+				case 6: return RulesTextTraffic ?? "";
+				case 7: return RulesTextFFA ?? "";
+				case 8: return RulesTextCNR ?? "";
+				case 9: return RulesTextRoomRush ?? "";
+				case 10: return RulesTextHitman ?? "";
+				default: return "";
+			}
+		}
+
 		public static void SendGMRules()
 		{
 			switch (GameModeTab)
@@ -1268,7 +1499,7 @@ namespace MMPuL
 					break;
 				
 				case 3:
-					SendChatText(RulesTextZombie, true);
+					SendChatText((RulesTextZombie ?? "").Replace("Зобми", "Зомби"), true);
 					break;
 				
 				case 4:
@@ -1307,6 +1538,9 @@ namespace MMPuL
 
 			if (PlayerControl.LocalPlayer == null)
 				return;
+
+			// Lock the gate immediately — before the first RPC — so F1 spam cannot double-fire
+			MarkChatSent();
 
 			const int MaxLength = 120;
 
@@ -1398,8 +1632,23 @@ namespace MMPuL
 			foreach (string message in messages)
 			{
 				PlayerControl.LocalPlayer.RpcSendChat(message);
+				MarkChatSent();
 			}
-			PlayerControl.LocalPlayer.RpcSendChat(modifiedLobbyText);
+			if (ShowLobbyModText && !string.IsNullOrEmpty(modifiedLobbyText))
+			{
+				PlayerControl.LocalPlayer.RpcSendChat(modifiedLobbyText);
+				MarkChatSent();
+			}
+		}
+		
+		public static void SendAllGameModes()
+		{
+			if (PlayerControl.LocalPlayer == null) return;
+			var numbered = new List<string>();
+			for (int i = 0; i < GameModeNames.Length; i++)
+				numbered.Add($"{i + 1}. {GameModeNames[i]}");
+			string msg = string.Join(", ", numbered);
+			SendChatText(msg, false);
 		}
 		public static void BuildChatWinText(string impP, string crwP, GM gm, bool teamwin, bool discon)
 		{
@@ -1508,17 +1757,23 @@ namespace MMPuL
 				if (!Enum.TryParse(knopkaDlyaOtkritiyaMenuMMPuL.Value, true, out KeyCode keyCode)) keyCode = KeyCode.F3;
 				if (!Enum.TryParse(knopkaDlyaOtpravkiPravil.Value, true, out KeyCode keyCode1)) keyCode1 = KeyCode.F1;
 				if (!Enum.TryParse(knopkaDlyaOtpravkiNastroek.Value, true, out KeyCode keyCode2)) keyCode2 = KeyCode.F2;
+				KeyCode keyCode3 = KeyCode.None;
+				bool hasModesKey = !string.IsNullOrWhiteSpace(knopkaDlyaOtpravkiRezhimov.Value)
+					&& Enum.TryParse(knopkaDlyaOtpravkiRezhimov.Value, true, out keyCode3);
 				if (Input.GetKeyDown(keyCode)) ShowMenu = !ShowMenu;
 				var host = AmongUsClient.Instance.GetHost();
-				if (Input.GetKeyDown(keyCode1) && Time.time >= nextSendTime && host != null && playerVersions.ContainsKey(host.Character?.PlayerId ?? byte.MaxValue))
+				// Rate limit: only send if last send was >= 3 seconds ago
+				if (Input.GetKeyDown(keyCode1) && CanSendChatNow() && host != null && playerVersions.ContainsKey(host.Character?.PlayerId ?? byte.MaxValue))
 				{
-					nextSendTime = Time.time + 10f;
 					SendGMRules();
 				}
-				if (Input.GetKeyDown(keyCode2) && Time.time >= nextSendTime && AmongUsClient.Instance.AmHost)
+				if (Input.GetKeyDown(keyCode2) && CanSendChatNow() && AmongUsClient.Instance.AmHost)
 				{
-					nextSendTime = Time.time + 10f;
 					SendGMSettings();
+				}
+				if (hasModesKey && Input.GetKeyDown(keyCode3) && CanSendChatNow())
+				{
+					SendAllGameModes();
 				}
 				
 				if (Input.touchCount == 3 && !touchTriggered) {
@@ -1656,12 +1911,76 @@ namespace MMPuL
 						endfromgame = false;
 						CustomNetworkHelper.ResetAllPlayersToLobbySettings();
 						
-						if (ChatWinText != "" && !disabledChatWinText) SendChatText(ChatWinText, false);
+						if (ChatWinText != "" && !disabledChatWinText)
+						{
+							if (WaitAllPlayersForWinText && PreviousLobbyPlayerNames.Count > 0)
+							{
+								// Defer until all previous lobby players are present
+								PendingWinTextSend = true;
+							}
+							else
+							{
+								SendChatText(ChatWinText, false);
+								ChatWinText = "";
+								PendingWinTextSend = false;
+							}
+						}
+						else
+						{
+							ChatWinText = "";
+							PendingWinTextSend = false;
+						}
+					}
+				}
+				
+				// Send deferred win text once every previous-lobby player is present again
+				if (PendingWinTextSend && !disabledChatWinText && !string.IsNullOrEmpty(ChatWinText) && AmongUsClient.Instance != null && AmongUsClient.Instance.AmHost)
+				{
+					bool allPresent = true;
+					try
+					{
+						var current = new HashSet<string>();
+						foreach (var p in PlayerControl.AllPlayerControls)
+						{
+							if (p != null && p.Data != null && !p.Data.Disconnected && !string.IsNullOrEmpty(p.Data.PlayerName))
+								current.Add(p.Data.PlayerName);
+						}
+						foreach (var name in PreviousLobbyPlayerNames)
+						{
+							if (!current.Contains(name)) { allPresent = false; break; }
+						}
+					}
+					catch { allPresent = false; }
+					
+					if (allPresent && CanSendChatNow())
+					{
+						SendChatText(ChatWinText, false);
 						ChatWinText = "";
+						PendingWinTextSend = false;
+						PreviousLobbyPlayerNames.Clear();
 					}
 				}
             }
         }
+		
+		// Track every successful local chat message (manual typing + mod sends)
+		[HarmonyPatch(typeof(PlayerControl), nameof(PlayerControl.RpcSendChat))]
+		public static class RpcSendChatCooldownPatch
+		{
+			// No __result: RpcSendChat may be void depending on game version
+			public static void Postfix(PlayerControl __instance)
+			{
+				try
+				{
+					if (__instance != null && PlayerControl.LocalPlayer != null
+						&& __instance.PlayerId == PlayerControl.LocalPlayer.PlayerId)
+					{
+						MarkChatSent();
+					}
+				}
+				catch { }
+			}
+		}
 		
 		[HarmonyPatch(typeof(PlayerPhysics), nameof(PlayerPhysics.LateUpdate))]
 		public static class LateUpdatePatch
@@ -1670,11 +1989,15 @@ namespace MMPuL
 			{
 				if (!AmongUsClient.Instance.IsGameStarted)
 				{
-					if (playerVersions.TryGetValue(__instance.myPlayer.PlayerId, out uint v))
+					if (ShowVersionInName && playerVersions.TryGetValue(__instance.myPlayer.PlayerId, out uint v))
 					{
 						var (hue, major, minor, patch) = UnpackVersion(v);
-						if (major == mmpulverX && minor == mmpulverY && patch == mmpulverZ) __instance.myPlayer.cosmetics.SetName($"<size=70%><color=#{HueToHex(hue)}>MMPuL {major}.{minor}.{patch}</color></size>\n{__instance.myPlayer.Data.PlayerName}");
-						else __instance.myPlayer.cosmetics.SetName($"<size=70%>*<color=#{HueToHex(hue)}>MMPuL {major}.{minor}.{patch}</color></size>\n{__instance.myPlayer.Data.PlayerName}");
+						// Same version as us → show Better MMPuL; older/other clients still see their packed version as MMPuL for compatibility
+						string label = (major == mmpulverX && minor == mmpulverY && patch == mmpulverZ)
+							? $"Better MMPuL {major}.{minor}.{patch}"
+							: $"MMPuL {major}.{minor}.{patch}";
+						string star = (major == mmpulverX && minor == mmpulverY && patch == mmpulverZ) ? "" : "*";
+						__instance.myPlayer.cosmetics.SetName($"<size=70%>{star}<color=#{HueToHex(hue)}>{label}</color></size>\n{__instance.myPlayer.Data.PlayerName}");
 						__instance.myPlayer.cosmetics.nameText.transform.localPosition = new Vector3(0f, 0.093f, 0f);
 					}
 				}
@@ -1687,6 +2010,16 @@ namespace MMPuL
 			public static void Postfix()
 			{
 				endfromgame = true;
+				PreviousLobbyPlayerNames.Clear();
+				try
+				{
+					foreach (var p in PlayerControl.AllPlayerControls)
+					{
+						if (p != null && p.Data != null && !p.Data.Disconnected && !string.IsNullOrEmpty(p.Data.PlayerName))
+							PreviousLobbyPlayerNames.Add(p.Data.PlayerName);
+					}
+				}
+				catch {}
 			}
 		}
 		[HarmonyPatch(typeof(GameManager), nameof(GameManager.RpcEndGame))]
@@ -5264,4 +5597,4 @@ namespace MMPuL
 		}
 	}
 
-}
+}

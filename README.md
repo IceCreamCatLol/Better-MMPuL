@@ -9,9 +9,9 @@
 
 <br><br>
 
-<a href="https://github.com/IceCreamCatLol/Better-MMPuL/releases/latest"><img src="https://img.shields.io/github/v/release/IceCreamCatLol/Better-MMPuL/" alt="Релиз"></a>
+<a href="https://github.com/IceCreamCatLol/Better-MMPuL/releases/latest"><img src="https://img.shields.io/github/v/release/IceCreamCatLol/Better-MMPuL" alt="Релиз"></a>
 <a href="https://github.com/IceCreamCatLol/Better-MMPuL/releases/latest"><img src="https://img.shields.io/github/downloads/IceCreamCatLol/Better-MMPuL/latest/total" alt="Скачивания"></a>
-<a href="https://github.com/IceCreamCatLol/Better-MMPuL//releases/latest"><img src="https://img.shields.io/github/downloads/IceCreamCatLol/Better-MMPuL/total" alt="Скачивания тотал"></a>
+<a href="https://github.com/IceCreamCatLol/Better-MMPuL/releases"><img src="https://img.shields.io/github/downloads/IceCreamCatLol/Better-MMPuL/total" alt="Скачивания тотал"></a>
 
 [![Скачать Better-MMPuL](https://img.shields.io/badge/Скачать_Better_MMPuL-2088ff?style=for-the-badge&logo=github)](https://github.com/IceCreamCatLol/Better-MMPuL/releases/latest)
 

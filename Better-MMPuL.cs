@@ -128,7 +128,8 @@ namespace MMPuL
 		public static string ChatWinText = "";
 		public static string LastChatWinText = ""; // kept after send so "Отправить победителей снова" still works
 		public static bool disabledChatWinText = false;
-		public static bool ShowVersionInName = false; // disabled by default — version tag above names
+		public static bool ShowVersionInName = false; // disabled by default — advertise via RPC to others
+		public static bool HideModTagsLocally = false; // visual only: don't draw mod tags on your client
 		public static bool ShowLobbyModText = false; // disabled by default — lobby modified message
 		public static bool WaitAllPlayersForWinText = false; // winners only when all previous lobby players joined
 		public static HashSet<string> PreviousLobbyPlayerNames = new HashSet<string>();
@@ -145,6 +146,10 @@ namespace MMPuL
 		public static bool menuRemoveBox = false;
 		
 		public static Dictionary<byte, uint> playerVersions = new();
+		// Players who sent Better MMPuL RPC (113). Original MMPuL only sends 111.
+		public static HashSet<byte> betterMmpulPlayers = new();
+		public const byte RpcIdMmpulVersion = 111;
+		public const byte RpcIdBetterVersion = 113; // Better MMPuL only — original MMPuL ignores this
 		public static uint PackVersion(byte hue, byte major, byte minor, byte patch) {return (uint)(hue | (major << 8) | (minor << 16) | (patch << 24));}
 		public static (byte hue, byte major, byte minor, byte patch) UnpackVersion(uint value) {return ((byte)value,(byte)(value >> 8),(byte)(value >> 16),(byte)(value >> 24));}
 		
@@ -395,6 +400,7 @@ namespace MMPuL
 			mmpulverHue = (byte)MMPuLConfig.GetInt("mmpulverHue", 100); mmpulverHueLast = mmpulverHue;
 			disabledChatWinText = MMPuLConfig.GetBool("disabledChatWinText", false);
 			ShowVersionInName = MMPuLConfig.GetBool("ShowVersionInName", false);
+			HideModTagsLocally = MMPuLConfig.GetBool("HideModTagsLocally", false);
 			ShowLobbyModText = MMPuLConfig.GetBool("ShowLobbyModText", false);
 			WaitAllPlayersForWinText = MMPuLConfig.GetBool("WaitAllPlayersForWinText", false);
 			AllowColorCommand = MMPuLConfig.GetBool("AllowColorCommand", false);
@@ -502,6 +508,7 @@ namespace MMPuL
 			MMPuLConfig.SetInt("mmpulverHue", mmpulverHue);
 			MMPuLConfig.SetBool("disabledChatWinText", disabledChatWinText);
 			MMPuLConfig.SetBool("ShowVersionInName", ShowVersionInName);
+			MMPuLConfig.SetBool("HideModTagsLocally", HideModTagsLocally);
 			MMPuLConfig.SetBool("ShowLobbyModText", ShowLobbyModText);
 			MMPuLConfig.SetBool("WaitAllPlayersForWinText", WaitAllPlayersForWinText);
 			MMPuLConfig.SetBool("AllowColorCommand", AllowColorCommand);
@@ -734,6 +741,7 @@ namespace MMPuL
 					if (GUILayout.Button("<size=10px>Игра</size>")) {SettingTab = 2;}
 					if (GUILayout.Button("<size=10px>Прочее</size>")) {SettingTab = 3;}
 					if (GUILayout.Button("<size=10px>Бинды</size>")) {SettingTab = 4;}
+					if (GUILayout.Button("<size=10px>Rpc</size>")) {SettingTab = 5;}
 				}
 				GUILayout.EndScrollView();
 				GUILayout.EndVertical();
@@ -1088,8 +1096,6 @@ namespace MMPuL
 						case 3:
 							GUILayout.Label("<b>Настройки прочее</b>");
 							GUILayout.Space(10);
-							ShowVersionInName = GUILayout.Toggle(ShowVersionInName, "Показывать другим что ты пользуешься модом");
-							GUILayout.Space(8);
 							GUILayout.Label("Дебаг инфо");
 							hideDebug = GUILayout.Toggle(hideDebug, "Скрыть дебаг инфо");
 							if (!hideDebug) {
@@ -1126,20 +1132,50 @@ namespace MMPuL
 								SendGMSettings();
 							}
 							ShowLobbyModText = GUILayout.Toggle(ShowLobbyModText, "Добавлять сообщение «лобби модифицировано»");
-														GUILayout.Space(10);
-							GUILayout.Label("Отображение вашей версии мода для других");
-							GUILayout.Space(5);
-							if (mmpulverHue == mmpulverHueLast) GUILayout.Label($"Выбранный цвет: <color=#{HueToHex(mmpulverHue)}>Better MMPuL {mmpulver}</color>");
-							else GUILayout.Label($"Выбранный цвет: <color=#{HueToHex(mmpulverHue)}>Better MMPuL {mmpulver}</color>*");
-							if (unlockmmpulverHue) mmpulverHue = (byte)Mathf.Round(GUILayout.HorizontalSlider(mmpulverHue, 0f, 255f));
-							else mmpulverHue = (byte)Math.Min(Mathf.Round(GUILayout.HorizontalSlider(mmpulverHue, 0f, 255f) / 10f) * 10f, 255f);
-							if (!AmongUsClient.Instance.IsInGame) mmpulverHueLast = mmpulverHue;
-							unlockmmpulverHue = GUILayout.Toggle(unlockmmpulverHue, "Тонкая настройка цвета");
 							GUILayout.Space(10);
 							if (GUILayout.Button(CanSendChatNow() ? "<b>Отправить список всех режимов</b>" : $"<b>Кд: {ChatCooldownLeft():F1}s</b>")
 								&& CanSendChatNow())
 							{
 								SendAllGameModes();
+							}
+							break;
+
+
+
+						case 5:
+							try
+							{
+								GUILayout.Label("<b>Как вас видят другие</b>");
+								GUILayout.Space(6);
+								GUILayout.Label("<size=10px>Как вас видят пользователи MMPuL и Better MMPuL</size>");
+								GUILayout.Space(8);
+								ShowVersionInName = GUILayout.Toggle(ShowVersionInName, "Показывать другим что ты пользуешься модом");
+								HideModTagsLocally = GUILayout.Toggle(HideModTagsLocally, "Скрыть свой тег (только у себя, визуально)");
+								GUILayout.Space(8);
+								GUILayout.Label($"Превью: <color=#{HueToHex(mmpulverHue)}>Better MMPuL {mmpulver}</color>");
+								GUILayout.Space(6);
+								GUILayout.Label("Цвет тега");
+								if (unlockmmpulverHue) mmpulverHue = (byte)Mathf.Round(GUILayout.HorizontalSlider(mmpulverHue, 0f, 255f));
+								else mmpulverHue = (byte)Math.Min(Mathf.Round(GUILayout.HorizontalSlider(mmpulverHue, 0f, 255f) / 10f) * 10f, 255f);
+								if (AmongUsClient.Instance != null && !AmongUsClient.Instance.IsInGame)
+									mmpulverHueLast = mmpulverHue;
+								unlockmmpulverHue = GUILayout.Toggle(unlockmmpulverHue, "Тонкая настройка цвета");
+								GUILayout.Space(8);
+								if (GUILayout.Button("Применить / переотправить RPC"))
+								{
+									if (ShowVersionInName && Coroutines.Instance != null)
+										Coroutines.Instance.RpcVersion();
+									else if (PlayerControl.LocalPlayer != null)
+									{
+										var ver = PackVersion(mmpulverHueLast, mmpulverX, mmpulverY, mmpulverZ);
+										playerVersions[PlayerControl.LocalPlayer.PlayerId] = ver;
+										betterMmpulPlayers.Add(PlayerControl.LocalPlayer.PlayerId);
+									}
+								}
+							}
+							catch (System.Exception ex)
+							{
+								GUILayout.Label($"<color=#f55>Rpc tab error: {ex.Message}</color>");
 							}
 							break;
 
@@ -2001,15 +2037,21 @@ namespace MMPuL
 			{
 				if (!AmongUsClient.Instance.IsGameStarted)
 				{
-					if (ShowVersionInName && playerVersions.TryGetValue(__instance.myPlayer.PlayerId, out uint v))
+					// Only hide YOUR own tag locally — still show other MMPuL / Better users
+					if (HideModTagsLocally
+						&& PlayerControl.LocalPlayer != null
+						&& __instance.myPlayer != null
+						&& __instance.myPlayer.PlayerId == PlayerControl.LocalPlayer.PlayerId)
+						return;
+					// Always show tags when we know they run a mod (independent of our "advertise to others" setting)
+					if (playerVersions.TryGetValue(__instance.myPlayer.PlayerId, out uint v))
 					{
 						var (hue, major, minor, patch) = UnpackVersion(v);
-						// Same version as us → show Better MMPuL; older/other clients still see their packed version as MMPuL for compatibility
-						string label = (major == mmpulverX && minor == mmpulverY && patch == mmpulverZ)
+						bool isBetter = betterMmpulPlayers.Contains(__instance.myPlayer.PlayerId);
+						string label = isBetter
 							? $"Better MMPuL {major}.{minor}.{patch}"
 							: $"MMPuL {major}.{minor}.{patch}";
-						string star = (major == mmpulverX && minor == mmpulverY && patch == mmpulverZ) ? "" : "*";
-						__instance.myPlayer.cosmetics.SetName($"<size=70%>{star}<color=#{HueToHex(hue)}>{label}</color></size>\n{__instance.myPlayer.Data.PlayerName}");
+						__instance.myPlayer.cosmetics.SetName($"<size=70%><color=#{HueToHex(hue)}>{label}</color></size>\n{__instance.myPlayer.Data.PlayerName}");
 						__instance.myPlayer.cosmetics.nameText.transform.localPosition = new Vector3(0f, 0.093f, 0f);
 					}
 				}
@@ -2067,6 +2109,7 @@ namespace MMPuL
 			public static void Postfix(AmongUsClient __instance)
 			{
 				playerVersions.Clear();
+				betterMmpulPlayers.Clear();
 				
 				Coroutines.Instance.RpcVersion();
 			}
@@ -2076,7 +2119,9 @@ namespace MMPuL
 		{
 			public static void Postfix(AmongUsClient __instance, [HarmonyArgument(0)] ClientData data, [HarmonyArgument(1)] DisconnectReasons reason)
 			{
-				playerVersions.Remove(data?.Character?.PlayerId ?? byte.MaxValue);
+				byte leftId = data?.Character?.PlayerId ?? byte.MaxValue;
+				playerVersions.Remove(leftId);
+				betterMmpulPlayers.Remove(leftId);
 				
 				if (GameModeTab == 10 && hitmanGameActive && data.Character != null && AmongUsClient.Instance.AmHost)
 				{
@@ -2493,14 +2538,31 @@ namespace MMPuL
 			{
 				switch (callId)
 				{
-					case 111:
+					case RpcIdMmpulVersion: // 111 — original MMPuL + Better (compat)
+					{
 						uint version = reader.ReadUInt32();
-						if (playerVersions.TryAdd(__instance.PlayerId, version))
+						bool first = playerVersions.TryAdd(__instance.PlayerId, version);
+						if (!first) playerVersions[__instance.PlayerId] = version;
+						// Do NOT mark as Better — only RPC 113 does that
+						if (first)
 						{
-							Coroutines.Instance.RpcVersion();
+							if (ShowVersionInName) Coroutines.Instance.RpcVersion();
 							if (AmongUsClient.Instance.AmHost) Coroutines.Instance.RpcGM();
 						}
 						break;
+					}
+					case RpcIdBetterVersion: // 113 — Better MMPuL only
+					{
+						uint version = reader.ReadUInt32();
+						playerVersions[__instance.PlayerId] = version;
+						bool firstBetter = betterMmpulPlayers.Add(__instance.PlayerId);
+						if (firstBetter)
+						{
+							if (ShowVersionInName) Coroutines.Instance.RpcVersion();
+							if (AmongUsClient.Instance.AmHost) Coroutines.Instance.RpcGM();
+						}
+						break;
+					}
 					case 112:
 						byte gm = reader.ReadByte();
 						if (__instance.Data.ClientId == AmongUsClient.Instance.HostId) GameModeTab = gm;
@@ -5147,17 +5209,33 @@ namespace MMPuL
 		}
 		private IEnumerator Version()
 		{
-			UnityEngine.Debug.Log("[MMPuL] RpcVersion");
+			UnityEngine.Debug.Log("[Better MMPuL] RpcVersion");
 			yield return null;
 			while (PlayerControl.LocalPlayer == null) yield return null;
 			
-			var version = MultiModePlugin.PackVersion(MultiModePlugin.mmpulverHueLast, MultiModePlugin.mmpulverX, MultiModePlugin.mmpulverY, MultiModePlugin.mmpulverZ);
+			// Public build: always real version, always identify as Better MMPuL (no spoof)
+			var version = MultiModePlugin.PackVersion(
+				MultiModePlugin.mmpulverHueLast,
+				MultiModePlugin.mmpulverX,
+				MultiModePlugin.mmpulverY,
+				MultiModePlugin.mmpulverZ);
+			byte id = PlayerControl.LocalPlayer.PlayerId;
 			
-			MessageWriter writer = AmongUsClient.Instance.StartRpcImmediately(PlayerControl.LocalPlayer.NetId, 111, SendOption.Reliable);
-			writer.Write(version);
-			AmongUsClient.Instance.FinishRpcImmediately(writer);
+			MultiModePlugin.playerVersions[id] = version;
+			MultiModePlugin.betterMmpulPlayers.Add(id);
 			
-			MultiModePlugin.playerVersions.TryAdd(PlayerControl.LocalPlayer.PlayerId, version);
+			// Setting only controls ADVERTISING to others — not whether we see their tags
+			if (!MultiModePlugin.ShowVersionInName) yield break;
+			
+			// 111: original MMPuL clients still see us as MMPuL
+			MessageWriter writer111 = AmongUsClient.Instance.StartRpcImmediately(PlayerControl.LocalPlayer.NetId, MultiModePlugin.RpcIdMmpulVersion, SendOption.Reliable);
+			writer111.Write(version);
+			AmongUsClient.Instance.FinishRpcImmediately(writer111);
+			
+			// 113: Better MMPuL clients mark us as Better
+			MessageWriter writer113 = AmongUsClient.Instance.StartRpcImmediately(PlayerControl.LocalPlayer.NetId, MultiModePlugin.RpcIdBetterVersion, SendOption.Reliable);
+			writer113.Write(version);
+			AmongUsClient.Instance.FinishRpcImmediately(writer113);
 		}
 		
 		public void RpcGM()
